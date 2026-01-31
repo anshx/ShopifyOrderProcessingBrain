@@ -1,0 +1,476 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Shopify Order Intelligence - Cloud Browser</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+            background: #f5f5f0;
+            color: #2d2d2d;
+            height: 100vh;
+            display: flex;
+            flex-direction: column;
+        }
+
+        .header {
+            padding: 12px 24px;
+            background: #fff;
+            border-bottom: 1px solid #e5e5e0;
+            display: flex;
+            align-items: center;
+            gap: 12px;
+        }
+
+        .header-icon {
+            width: 32px;
+            height: 32px;
+            background: linear-gradient(135deg, #7c3aed, #2563eb);
+            border-radius: 8px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+
+        .header-title {
+            font-size: 16px;
+            font-weight: 600;
+        }
+
+        .status-badge {
+            margin-left: auto;
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            background: #dcfce7;
+            color: #16a34a;
+            padding: 4px 12px;
+            border-radius: 12px;
+            font-size: 12px;
+            font-weight: 500;
+        }
+
+        .status-badge.observing {
+            background: #f0e6ff;
+            color: #7c3aed;
+        }
+
+        .status-dot {
+            width: 6px;
+            height: 6px;
+            background: currentColor;
+            border-radius: 50%;
+            animation: pulse 1.5s infinite;
+        }
+
+        @keyframes pulse {
+            0%, 100% { opacity: 1; }
+            50% { opacity: 0.5; }
+        }
+
+        .main-container {
+            flex: 1;
+            display: flex;
+            overflow: hidden;
+        }
+
+        /* Left: Browser Stream */
+        .browser-panel {
+            flex: 2;
+            display: flex;
+            flex-direction: column;
+            border-right: 1px solid #e5e5e0;
+        }
+
+        .browser-header {
+            padding: 10px 16px;
+            background: #fafaf8;
+            border-bottom: 1px solid #e5e5e0;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            font-size: 13px;
+            color: #666;
+        }
+
+        .browser-frame {
+            flex: 1;
+            background: #1a1a1a;
+        }
+
+        .browser-frame iframe {
+            width: 100%;
+            height: 100%;
+            border: none;
+        }
+
+        /* Right: AI Findings */
+        .findings-panel {
+            flex: 1;
+            display: flex;
+            flex-direction: column;
+            min-width: 380px;
+            max-width: 450px;
+            background: #fafaf8;
+        }
+
+        .findings-header {
+            padding: 14px 16px;
+            background: #fff;
+            border-bottom: 1px solid #e5e5e0;
+            font-weight: 600;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+
+        .findings-list {
+            flex: 1;
+            overflow-y: auto;
+            padding: 16px;
+            display: flex;
+            flex-direction: column;
+            gap: 12px;
+        }
+
+        .finding-card {
+            background: #fff;
+            border-radius: 12px;
+            padding: 16px;
+            border: 1px solid #e5e5e0;
+            animation: slideIn 0.3s ease;
+        }
+
+        @keyframes slideIn {
+            from { opacity: 0; transform: translateX(20px); }
+            to { opacity: 1; transform: translateX(0); }
+        }
+
+        .finding-header {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            margin-bottom: 10px;
+        }
+
+        .finding-app {
+            background: #7c3aed;
+            color: white;
+            padding: 2px 8px;
+            border-radius: 4px;
+            font-size: 11px;
+            font-weight: 600;
+        }
+
+        .finding-page {
+            font-size: 12px;
+            color: #888;
+        }
+
+        .finding-title {
+            font-weight: 600;
+            margin-bottom: 8px;
+            color: #1a1a1a;
+        }
+
+        .finding-actions {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 6px;
+        }
+
+        .action-tag {
+            background: #f0e6ff;
+            color: #7c3aed;
+            padding: 4px 10px;
+            border-radius: 12px;
+            font-size: 11px;
+            font-weight: 500;
+        }
+
+        .action-tag.shipment {
+            background: #dcfce7;
+            color: #16a34a;
+        }
+
+        .action-tag.label {
+            background: #fef3c7;
+            color: #d97706;
+        }
+
+        /* Instructions */
+        .instruction-bar {
+            padding: 12px 16px;
+            background: #fef3c7;
+            border-top: 1px solid #fde68a;
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            font-size: 13px;
+        }
+
+        .instruction-icon {
+            font-size: 18px;
+        }
+
+        /* Nav Progress */
+        .nav-progress {
+            padding: 12px 16px;
+            background: #fff;
+            border-top: 1px solid #e5e5e0;
+        }
+
+        .nav-progress-title {
+            font-size: 11px;
+            color: #888;
+            margin-bottom: 8px;
+            text-transform: uppercase;
+            letter-spacing: 0.5px;
+        }
+
+        .nav-steps {
+            display: flex;
+            gap: 4px;
+            flex-wrap: wrap;
+        }
+
+        .nav-step {
+            background: #e5e5e0;
+            color: #888;
+            padding: 4px 10px;
+            border-radius: 4px;
+            font-size: 11px;
+            font-weight: 500;
+        }
+
+        .nav-step.done {
+            background: #22c55e;
+            color: white;
+        }
+
+        .nav-arrow {
+            color: #ccc;
+            font-size: 10px;
+        }
+
+        /* Empty State */
+        .empty-state {
+            text-align: center;
+            padding: 40px;
+            color: #888;
+        }
+
+        .empty-icon {
+            font-size: 48px;
+            margin-bottom: 16px;
+        }
+    </style>
+</head>
+<body>
+    <div class="header">
+        <div class="header-icon">🔍</div>
+        <div class="header-title">Shopify Order Intelligence</div>
+        <div class="status-badge observing" id="statusBadge">
+            <div class="status-dot"></div>
+            <span id="statusText">Observing Browser</span>
+        </div>
+    </div>
+
+    <div class="main-container">
+        <!-- Left: Browser Stream -->
+        <div class="browser-panel">
+            <div class="browser-header">
+                🌐 <span>Live Browser</span>
+                <span style="margin-left: auto; color: #aaa;" id="currentUrl">Navigate to Shiprocket...</span>
+            </div>
+            <div class="browser-frame">
+                <!-- noVNC iframe - replace YOUR_EC2_IP with actual IP -->
+                <iframe
+                    id="browserFrame"
+                    src="about:blank"
+                    allow="clipboard-read; clipboard-write">
+                </iframe>
+            </div>
+        </div>
+
+        <!-- Right: AI Findings -->
+        <div class="findings-panel">
+            <div class="findings-header">
+                🤖 AI Findings
+            </div>
+
+            <div class="findings-list" id="findingsList">
+                <div class="empty-state">
+                    <div class="empty-icon">👀</div>
+                    <p>Watching the browser...</p>
+                    <p style="font-size: 13px; margin-top: 8px;">Navigate to Shiprocket in the browser on the left</p>
+                </div>
+            </div>
+
+            <div class="nav-progress">
+                <div class="nav-progress-title">Sections Visited</div>
+                <div class="nav-steps" id="navSteps">
+                    <span class="nav-step" id="nav-new">New</span>
+                    <span class="nav-arrow">→</span>
+                    <span class="nav-step" id="nav-ready">Ready To Ship</span>
+                    <span class="nav-arrow">→</span>
+                    <span class="nav-step" id="nav-transit">In Transit</span>
+                    <span class="nav-arrow">→</span>
+                    <span class="nav-step" id="nav-delivered">Delivered</span>
+                </div>
+            </div>
+
+            <div class="instruction-bar">
+                <span class="instruction-icon">👉</span>
+                <span id="instructionText">Navigate through New → Ready To Ship → In Transit → Delivered</span>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // Configuration - UPDATE THESE
+        const NOVNC_URL = 'http://YOUR_EC2_IP:6080/vnc.html?autoconnect=true&resize=scale';
+        const AGENT_WS_URL = 'ws://YOUR_EC2_IP:8000/ws';
+
+        let ws = null;
+        let findings = [];
+        let visitedSections = new Set();
+
+        function init() {
+            // Load noVNC in iframe
+            document.getElementById('browserFrame').src = NOVNC_URL;
+
+            // Connect to agent WebSocket
+            connectWebSocket();
+        }
+
+        function connectWebSocket() {
+            ws = new WebSocket(AGENT_WS_URL);
+
+            ws.onopen = () => {
+                console.log('Connected to agent');
+                updateStatus('Observing', true);
+            };
+
+            ws.onmessage = (event) => {
+                const msg = JSON.parse(event.data);
+                handleMessage(msg);
+            };
+
+            ws.onclose = () => {
+                console.log('Disconnected, reconnecting...');
+                updateStatus('Reconnecting...', false);
+                setTimeout(connectWebSocket, 3000);
+            };
+
+            ws.onerror = (err) => {
+                console.error('WebSocket error:', err);
+            };
+        }
+
+        function handleMessage(msg) {
+            console.log('Received:', msg);
+
+            if (msg.type === 'init') {
+                // Initial state
+                msg.data.findings.forEach(addFinding);
+            } else if (msg.type === 'finding') {
+                addFinding(msg.data);
+            } else if (msg.type === 'page_change') {
+                updateCurrentUrl(msg.data.url);
+            }
+        }
+
+        function updateStatus(text, isActive) {
+            document.getElementById('statusText').textContent = text;
+            const badge = document.getElementById('statusBadge');
+            badge.className = isActive ? 'status-badge observing' : 'status-badge';
+        }
+
+        function updateCurrentUrl(url) {
+            const shortUrl = url.length > 60 ? url.substring(0, 60) + '...' : url;
+            document.getElementById('currentUrl').textContent = shortUrl;
+
+            // Update nav progress
+            const urlLower = url.toLowerCase();
+            if (urlLower.includes('/new')) markSection('nav-new');
+            if (urlLower.includes('/readytoship')) markSection('nav-ready');
+            if (urlLower.includes('/intransit')) markSection('nav-transit');
+            if (urlLower.includes('/delivered')) markSection('nav-delivered');
+        }
+
+        function markSection(id) {
+            const el = document.getElementById(id);
+            if (el) {
+                el.classList.add('done');
+                visitedSections.add(id);
+                updateInstruction();
+            }
+        }
+
+        function updateInstruction() {
+            const instructions = {
+                0: "Navigate to New Orders section",
+                1: "Now go to Ready To Ship",
+                2: "Check In Transit orders",
+                3: "Finally, check Delivered section",
+                4: "Great! You've covered all sections"
+            };
+            document.getElementById('instructionText').textContent =
+                instructions[Math.min(visitedSections.size, 4)];
+        }
+
+        function addFinding(finding) {
+            // Remove empty state
+            const emptyState = document.querySelector('.empty-state');
+            if (emptyState) emptyState.remove();
+
+            const list = document.getElementById('findingsList');
+
+            // Determine section from URL
+            const url = (finding.url || '').toLowerCase();
+            let section = 'Page';
+            if (url.includes('/new')) section = 'New Orders';
+            else if (url.includes('/readytoship')) section = 'Ready To Ship';
+            else if (url.includes('/intransit')) section = 'In Transit';
+            else if (url.includes('/delivered')) section = 'Delivered';
+            else if (url.includes('/details')) section = 'Order Details';
+
+            // Key actions only
+            const keyActions = (finding.actions_available || [])
+                .filter(a => ['create_shipment', 'print_label', 'tracking', 'create'].includes(a.purpose))
+                .slice(0, 5);
+
+            const card = document.createElement('div');
+            card.className = 'finding-card';
+            card.innerHTML = `
+                <div class="finding-header">
+                    <span class="finding-app">${finding.app_name}</span>
+                    <span class="finding-page">${section}</span>
+                </div>
+                <div class="finding-title">${finding.page_title || 'Page detected'}</div>
+                ${keyActions.length > 0 ? `
+                    <div class="finding-actions">
+                        ${keyActions.map(a => `
+                            <span class="action-tag ${a.purpose === 'create_shipment' ? 'shipment' : a.purpose === 'print_label' ? 'label' : ''}">${a.text}</span>
+                        `).join('')}
+                    </div>
+                ` : ''}
+            `;
+
+            list.insertBefore(card, list.firstChild);
+            findings.push(finding);
+        }
+
+        // Initialize on load
+        window.onload = init;
+    </script>
+</body>
+</html>

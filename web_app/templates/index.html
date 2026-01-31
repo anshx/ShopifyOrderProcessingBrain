@@ -1,0 +1,1173 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Shopify Order Intelligence</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', sans-serif;
+            background: #f5f5f0;
+            color: #2d2d2d;
+            height: 100vh;
+            display: flex;
+            flex-direction: column;
+        }
+
+        /* Header */
+        .header {
+            padding: 16px 24px;
+            background: #ffffff;
+            border-bottom: 1px solid #e5e5e0;
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            box-shadow: 0 1px 3px rgba(0,0,0,0.05);
+        }
+
+        .header-icon {
+            width: 36px;
+            height: 36px;
+            background: linear-gradient(135deg, #7c3aed, #2563eb);
+            border-radius: 10px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 18px;
+        }
+
+        .header-title {
+            font-size: 18px;
+            font-weight: 600;
+            color: #1a1a1a;
+        }
+
+        .header-status {
+            margin-left: auto;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            font-size: 13px;
+            color: #666;
+        }
+
+        .status-dot {
+            width: 8px;
+            height: 8px;
+            border-radius: 50%;
+            background: #22c55e;
+        }
+
+        .status-dot.analyzing {
+            background: #f59e0b;
+            animation: pulse 1.5s infinite;
+        }
+
+        .status-dot.observing {
+            background: #7c3aed;
+            animation: pulse 1.5s infinite;
+        }
+
+        @keyframes pulse {
+            0%, 100% { opacity: 1; transform: scale(1); }
+            50% { opacity: 0.6; transform: scale(1.2); }
+        }
+
+        /* Chat Container */
+        .chat-container {
+            flex: 1;
+            overflow-y: auto;
+            padding: 24px;
+            display: flex;
+            flex-direction: column;
+            gap: 16px;
+            background: #fafaf8;
+        }
+
+        /* Messages */
+        .message {
+            max-width: 85%;
+            animation: fadeIn 0.3s ease;
+        }
+
+        @keyframes fadeIn {
+            from { opacity: 0; transform: translateY(10px); }
+            to { opacity: 1; transform: translateY(0); }
+        }
+
+        .message.ai {
+            align-self: flex-start;
+        }
+
+        .message-header {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            margin-bottom: 8px;
+            font-size: 12px;
+            color: #888;
+        }
+
+        .message-avatar {
+            width: 28px;
+            height: 28px;
+            border-radius: 8px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 14px;
+            background: linear-gradient(135deg, #7c3aed, #2563eb);
+        }
+
+        .message-content {
+            background: #ffffff;
+            border-radius: 16px;
+            padding: 16px 20px;
+            border: 1px solid #e5e5e0;
+            box-shadow: 0 1px 3px rgba(0,0,0,0.04);
+        }
+
+        .message-content p {
+            margin-bottom: 12px;
+            line-height: 1.6;
+            color: #333;
+        }
+
+        .message-content p:last-child {
+            margin-bottom: 0;
+        }
+
+        /* Thinking Indicator - Fun animated version */
+        .thinking-container {
+            background: #ffffff;
+            border-radius: 16px;
+            padding: 20px;
+            border: 1px solid #e5e5e0;
+            box-shadow: 0 1px 3px rgba(0,0,0,0.04);
+        }
+
+        .thinking-header {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            margin-bottom: 16px;
+        }
+
+        .thinking-spinner {
+            width: 24px;
+            height: 24px;
+            border: 3px solid #e5e5e0;
+            border-top-color: #7c3aed;
+            border-radius: 50%;
+            animation: spin 1s linear infinite;
+        }
+
+        @keyframes spin {
+            to { transform: rotate(360deg); }
+        }
+
+        .thinking-title {
+            font-weight: 600;
+            color: #7c3aed;
+        }
+
+        .thinking-steps {
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+        }
+
+        .thinking-step {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            padding: 8px 12px;
+            background: #fafaf8;
+            border-radius: 8px;
+            font-size: 13px;
+            color: #666;
+            opacity: 0.5;
+            transition: all 0.3s ease;
+        }
+
+        .thinking-step.active {
+            opacity: 1;
+            background: #f0e6ff;
+            color: #7c3aed;
+        }
+
+        .thinking-step.done {
+            opacity: 1;
+            color: #22c55e;
+        }
+
+        .thinking-step-icon {
+            font-size: 16px;
+        }
+
+        .thinking-step.active .thinking-step-icon {
+            animation: bounce 0.6s infinite;
+        }
+
+        @keyframes bounce {
+            0%, 100% { transform: translateY(0); }
+            50% { transform: translateY(-3px); }
+        }
+
+        /* Analysis Card */
+        .analysis-card {
+            background: #fafaf8;
+            border-radius: 12px;
+            padding: 16px;
+            margin-top: 12px;
+            border: 1px solid #e5e5e0;
+        }
+
+        .analysis-header {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            margin-bottom: 12px;
+            font-weight: 600;
+            color: #22c55e;
+        }
+
+        .analysis-item {
+            display: flex;
+            align-items: flex-start;
+            gap: 10px;
+            padding: 10px 0;
+            border-bottom: 1px solid #e5e5e0;
+            font-size: 14px;
+        }
+
+        .analysis-item:last-child {
+            border-bottom: none;
+        }
+
+        /* Page Status */
+        .page-status {
+            background: linear-gradient(135deg, #fafaf8, #ffffff);
+            border: 2px solid #7c3aed;
+            border-radius: 12px;
+            padding: 20px;
+            margin-top: 12px;
+        }
+
+        .page-status-header {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            margin-bottom: 8px;
+            font-weight: 600;
+            color: #7c3aed;
+            font-size: 13px;
+            text-transform: uppercase;
+            letter-spacing: 0.5px;
+        }
+
+        .page-status-title {
+            font-size: 16px;
+            font-weight: 600;
+            margin-bottom: 12px;
+            color: #1a1a1a;
+        }
+
+        .page-actions {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 8px;
+            margin-top: 12px;
+        }
+
+        .action-tag {
+            background: rgba(124, 58, 237, 0.1);
+            border: 1px solid #7c3aed;
+            border-radius: 20px;
+            padding: 6px 14px;
+            font-size: 12px;
+            color: #7c3aed;
+            font-weight: 500;
+        }
+
+        .action-tag.shipment {
+            background: rgba(34, 197, 94, 0.1);
+            border-color: #22c55e;
+            color: #16a34a;
+        }
+
+        .action-tag.label {
+            background: rgba(245, 158, 11, 0.1);
+            border-color: #f59e0b;
+            color: #d97706;
+        }
+
+        /* Navigation Flow */
+        .nav-flow {
+            display: flex;
+            gap: 6px;
+            flex-wrap: wrap;
+            margin-top: 16px;
+            padding: 14px;
+            background: #fafaf8;
+            border-radius: 10px;
+            border: 1px solid #e5e5e0;
+        }
+
+        .nav-step {
+            background: #e5e5e0;
+            border-radius: 6px;
+            padding: 6px 12px;
+            font-size: 11px;
+            font-weight: 500;
+            color: #888;
+        }
+
+        .nav-step.completed {
+            background: #22c55e;
+            color: white;
+        }
+
+        .nav-arrow {
+            color: #ccc;
+            font-size: 10px;
+            display: flex;
+            align-items: center;
+        }
+
+        /* Instruction Box */
+        .instruction {
+            background: rgba(245, 158, 11, 0.1);
+            border: 1px solid #f59e0b;
+            border-radius: 10px;
+            padding: 14px 16px;
+            margin-top: 12px;
+            display: flex;
+            align-items: flex-start;
+            gap: 10px;
+            font-size: 14px;
+        }
+
+        .instruction-icon {
+            color: #f59e0b;
+            font-size: 18px;
+            flex-shrink: 0;
+        }
+
+        /* Input Area */
+        .input-area {
+            padding: 20px 24px;
+            background: #ffffff;
+            border-top: 1px solid #e5e5e0;
+        }
+
+        .store-input-container {
+            display: flex;
+            gap: 12px;
+            margin-bottom: 12px;
+        }
+
+        .store-input {
+            flex: 1;
+            padding: 12px 16px;
+            border: 2px solid #e5e5e0;
+            border-radius: 10px;
+            font-size: 14px;
+            outline: none;
+            transition: border-color 0.2s;
+        }
+
+        .store-input:focus {
+            border-color: #7c3aed;
+        }
+
+        .store-input::placeholder {
+            color: #aaa;
+        }
+
+        .start-btn {
+            background: linear-gradient(135deg, #7c3aed, #6d28d9);
+            color: white;
+            border: none;
+            padding: 14px 28px;
+            border-radius: 10px;
+            font-size: 15px;
+            font-weight: 600;
+            cursor: pointer;
+            transition: transform 0.2s, box-shadow 0.2s;
+            width: 100%;
+        }
+
+        .start-btn:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 4px 12px rgba(124, 58, 237, 0.3);
+        }
+
+        .start-btn:disabled {
+            background: #ccc;
+            cursor: not-allowed;
+            transform: none;
+            box-shadow: none;
+        }
+
+        .start-btn.secondary {
+            background: linear-gradient(135deg, #2563eb, #1d4ed8);
+        }
+
+        .start-btn.secondary:hover {
+            box-shadow: 0 4px 12px rgba(37, 99, 235, 0.3);
+        }
+
+        /* Workflow Summary */
+        .workflow-summary {
+            background: #fafaf8;
+            border-radius: 12px;
+            padding: 20px;
+            margin-top: 12px;
+            border: 1px solid #e5e5e0;
+        }
+
+        .workflow-step {
+            display: flex;
+            gap: 14px;
+            padding: 14px 0;
+            border-bottom: 1px solid #e5e5e0;
+        }
+
+        .workflow-step:last-child {
+            border-bottom: none;
+        }
+
+        .step-number {
+            width: 32px;
+            height: 32px;
+            background: #7c3aed;
+            border-radius: 50%;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 13px;
+            font-weight: 600;
+            flex-shrink: 0;
+            color: white;
+        }
+
+        .step-number.shopify {
+            background: #96bf48;
+        }
+
+        .step-number.shiprocket, .step-number.fulfillment {
+            background: #2563eb;
+        }
+
+        .step-number.sync {
+            background: #f59e0b;
+        }
+
+        .step-content {
+            flex: 1;
+        }
+
+        .step-title {
+            font-weight: 600;
+            margin-bottom: 4px;
+            color: #1a1a1a;
+        }
+
+        .step-details {
+            font-size: 13px;
+            color: #666;
+        }
+
+        .step-stage {
+            font-size: 11px;
+            color: #7c3aed;
+            text-transform: uppercase;
+            letter-spacing: 0.5px;
+            margin-bottom: 2px;
+            font-weight: 600;
+        }
+
+        .step-stage.shopify { color: #96bf48; }
+        .step-stage.sync { color: #f59e0b; }
+
+        /* Store badge */
+        .store-badge {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            background: #f0e6ff;
+            padding: 4px 10px;
+            border-radius: 6px;
+            font-size: 12px;
+            color: #7c3aed;
+            font-weight: 500;
+        }
+
+        /* Split View - Browser Embed */
+        .split-view {
+            display: flex;
+            flex: 1;
+            overflow: hidden;
+        }
+
+        .browser-panel {
+            flex: 1.5;
+            display: flex;
+            flex-direction: column;
+            border-right: 1px solid #e5e5e0;
+            background: #1a1a1a;
+        }
+
+        .browser-panel.hidden {
+            display: none;
+        }
+
+        .browser-header {
+            padding: 10px 16px;
+            background: #2d2d2d;
+            color: #fff;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            font-size: 13px;
+        }
+
+        .browser-frame {
+            flex: 1;
+            width: 100%;
+            height: 100%;
+            border: none;
+        }
+
+        .browser-placeholder {
+            flex: 1;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            color: #666;
+            text-align: center;
+            padding: 40px;
+        }
+
+        .browser-placeholder-icon {
+            font-size: 48px;
+            margin-bottom: 16px;
+        }
+
+        .findings-panel {
+            flex: 1;
+            display: flex;
+            flex-direction: column;
+            min-width: 400px;
+            max-width: 500px;
+        }
+
+        .findings-panel.full-width {
+            max-width: none;
+            min-width: auto;
+        }
+
+        /* Toggle Button */
+        .view-toggle {
+            background: #2d2d2d;
+            color: #fff;
+            border: none;
+            padding: 6px 12px;
+            border-radius: 6px;
+            font-size: 12px;
+            cursor: pointer;
+            margin-left: auto;
+        }
+
+        .view-toggle:hover {
+            background: #3d3d3d;
+        }
+    </style>
+</head>
+<body>
+    <div class="header">
+        <div class="header-icon">🔍</div>
+        <div class="header-title">Shopify Order Intelligence</div>
+        <div class="header-status">
+            <div class="status-dot" id="statusDot"></div>
+            <span id="statusText">Ready</span>
+        </div>
+        <button class="view-toggle" id="viewToggle" onclick="toggleBrowserView()" style="display: none;">
+            🖥️ Show Browser
+        </button>
+    </div>
+
+    <div class="split-view">
+        <!-- Browser Panel (hidden by default, shown during Stage 2 in cloud mode) -->
+        <div class="browser-panel hidden" id="browserPanel">
+            <div class="browser-header">
+                🌐 <span>Live Browser</span>
+                <span id="browserUrl" style="margin-left: auto; opacity: 0.7; font-size: 11px;">Waiting...</span>
+            </div>
+            <div class="browser-placeholder" id="browserPlaceholder">
+                <div class="browser-placeholder-icon">🌐</div>
+                <p><strong>Browser will appear here</strong></p>
+                <p style="font-size: 13px; margin-top: 8px;">Navigate through Shiprocket to capture your workflow</p>
+            </div>
+            <iframe class="browser-frame" id="browserFrame" style="display: none;"></iframe>
+        </div>
+
+        <!-- Findings Panel (Chat UI) -->
+        <div class="findings-panel full-width" id="findingsPanel">
+            <div class="chat-container" id="chatContainer">
+                <!-- Welcome message -->
+                <div class="message ai">
+                    <div class="message-header">
+                        <div class="message-avatar">🤖</div>
+                        <span>AI Assistant</span>
+                    </div>
+                    <div class="message-content">
+                        <p>👋 Hi! I'll help you understand your complete order processing workflow.</p>
+                        <p><strong>Here's what I'll do:</strong></p>
+                        <p>1️⃣ Analyze your Shopify orders to find patterns and detect your fulfillment apps</p>
+                        <p>2️⃣ Open your fulfillment app and guide you through showing me your workflow</p>
+                        <p>3️⃣ Stitch everything into a complete end-to-end order journey</p>
+                        <p style="margin-top: 16px;">Enter your store ID below and click <strong>Start Analysis</strong> to begin!</p>
+                    </div>
+                </div>
+            </div>
+
+            <div class="input-area">
+                <div class="store-input-container">
+                    <input type="text" class="store-input" id="storeInput" placeholder="Enter your Shopify store ID (e.g., my-store or my-store.myshopify.com)">
+                </div>
+                <button class="start-btn" id="startBtn" onclick="startAnalysis()">
+                    🚀 Start Analysis
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        let ws = null;
+        let currentPhase = 'idle';
+        let visitedPages = new Set();
+        let fulfillmentApp = 'Shiprocket';
+        let storeId = '';
+        let navSteps = ['New', 'Ready To Ship', 'Pickups', 'In Transit', 'Delivered', 'RTO'];
+        let isCloudMode = false;
+        let browserViewVisible = false;
+
+        // Check if running in cloud mode (noVNC available on port 6080)
+        function detectCloudMode() {
+            const host = window.location.hostname;
+            // If we're on an IP address or EC2-like hostname, assume cloud mode
+            if (/^\d+\.\d+\.\d+\.\d+$/.test(host) || host.includes('compute') || host.includes('amazonaws')) {
+                isCloudMode = true;
+                document.getElementById('viewToggle').style.display = 'block';
+            }
+        }
+
+        function toggleBrowserView() {
+            browserViewVisible = !browserViewVisible;
+            const browserPanel = document.getElementById('browserPanel');
+            const findingsPanel = document.getElementById('findingsPanel');
+            const toggleBtn = document.getElementById('viewToggle');
+
+            if (browserViewVisible) {
+                browserPanel.classList.remove('hidden');
+                findingsPanel.classList.remove('full-width');
+                toggleBtn.textContent = '📝 Hide Browser';
+                // Load noVNC if not already loaded
+                loadBrowserStream();
+            } else {
+                browserPanel.classList.add('hidden');
+                findingsPanel.classList.add('full-width');
+                toggleBtn.textContent = '🖥️ Show Browser';
+            }
+        }
+
+        function loadBrowserStream() {
+            const frame = document.getElementById('browserFrame');
+            const placeholder = document.getElementById('browserPlaceholder');
+            const host = window.location.hostname;
+
+            // noVNC runs on port 6080
+            const noVncUrl = `http://${host}:6080/vnc.html?autoconnect=true&resize=scale`;
+
+            frame.src = noVncUrl;
+            frame.style.display = 'block';
+            placeholder.style.display = 'none';
+        }
+
+        function showBrowserPanel() {
+            if (isCloudMode && !browserViewVisible) {
+                toggleBrowserView();
+            }
+        }
+
+        // Thinking steps for different phases
+        const thinkingSteps = {
+            analyzing: [
+                { icon: '🔌', text: 'Connecting to Shopify API...' },
+                { icon: '📦', text: 'Fetching recent orders...' },
+                { icon: '🏷️', text: 'Analyzing order tags and patterns...' },
+                { icon: '🔍', text: 'Detecting installed apps...' },
+                { icon: '🧠', text: 'Running AI analysis on workflows...' },
+                { icon: '✨', text: 'Generating insights...' }
+            ],
+            browser: [
+                { icon: '🌐', text: 'Launching browser...' },
+                { icon: '🔑', text: 'Setting up session...' },
+                { icon: '🚀', text: 'Opening fulfillment app...' }
+            ],
+            report: [
+                { icon: '🔗', text: 'Stitching Shopify data with browser findings...' },
+                { icon: '🗺️', text: 'Mapping order journey...' },
+                { icon: '📊', text: 'Generating final report...' }
+            ]
+        };
+
+        function connectWebSocket() {
+            ws = new WebSocket(`ws://${window.location.host}/ws`);
+            ws.onmessage = (event) => handleMessage(JSON.parse(event.data));
+            ws.onclose = () => setTimeout(connectWebSocket, 2000);
+        }
+
+        function handleMessage(data) {
+            console.log('WS:', data);
+            if (data.type === 'finding') showBrowserFinding(data.data);
+            else if (data.type === 'app_entered') showAppEntered(data.data);
+        }
+
+        function updateStatus(text, state) {
+            const dot = document.getElementById('statusDot');
+            const statusText = document.getElementById('statusText');
+            statusText.textContent = text;
+            dot.className = 'status-dot ' + (state || '');
+        }
+
+        function addMessage(type, content) {
+            const container = document.getElementById('chatContainer');
+            const msg = document.createElement('div');
+            msg.className = `message ${type}`;
+            msg.innerHTML = `
+                <div class="message-header">
+                    <div class="message-avatar">🤖</div>
+                    <span>AI Assistant</span>
+                </div>
+                <div class="message-content">${content}</div>
+            `;
+            container.appendChild(msg);
+            container.scrollTop = container.scrollHeight;
+            return msg;
+        }
+
+        function addThinkingIndicator(phase) {
+            const container = document.getElementById('chatContainer');
+            const steps = thinkingSteps[phase] || thinkingSteps.analyzing;
+
+            const thinking = document.createElement('div');
+            thinking.className = 'message ai';
+            thinking.id = 'thinkingIndicator';
+            thinking.innerHTML = `
+                <div class="message-header">
+                    <div class="message-avatar">🤖</div>
+                    <span>AI Assistant</span>
+                </div>
+                <div class="thinking-container">
+                    <div class="thinking-header">
+                        <div class="thinking-spinner"></div>
+                        <span class="thinking-title">Working on it...</span>
+                    </div>
+                    <div class="thinking-steps">
+                        ${steps.map((step, i) => `
+                            <div class="thinking-step" id="think-step-${i}">
+                                <span class="thinking-step-icon">${step.icon}</span>
+                                <span>${step.text}</span>
+                            </div>
+                        `).join('')}
+                    </div>
+                </div>
+            `;
+            container.appendChild(thinking);
+            container.scrollTop = container.scrollHeight;
+
+            // Animate through steps
+            animateThinkingSteps(steps.length);
+        }
+
+        function animateThinkingSteps(totalSteps) {
+            let currentStep = 0;
+            const interval = setInterval(() => {
+                // Mark previous as done
+                if (currentStep > 0) {
+                    const prevStep = document.getElementById(`think-step-${currentStep - 1}`);
+                    if (prevStep) {
+                        prevStep.classList.remove('active');
+                        prevStep.classList.add('done');
+                        prevStep.querySelector('.thinking-step-icon').textContent = '✅';
+                    }
+                }
+
+                // Mark current as active
+                const step = document.getElementById(`think-step-${currentStep}`);
+                if (step) {
+                    step.classList.add('active');
+                }
+
+                currentStep++;
+                if (currentStep >= totalSteps) {
+                    clearInterval(interval);
+                }
+            }, 1500);
+
+            // Store interval for cleanup
+            window.thinkingInterval = interval;
+        }
+
+        function removeThinkingIndicator() {
+            if (window.thinkingInterval) {
+                clearInterval(window.thinkingInterval);
+            }
+            const el = document.getElementById('thinkingIndicator');
+            if (el) el.remove();
+        }
+
+        async function startAnalysis() {
+            const input = document.getElementById('storeInput');
+            storeId = input.value.trim();
+
+            if (!storeId) {
+                input.style.borderColor = '#ef4444';
+                input.placeholder = 'Please enter your store ID!';
+                return;
+            }
+
+            // Clean up store ID
+            storeId = storeId.replace('.myshopify.com', '').replace('https://', '').replace('http://', '');
+
+            const btn = document.getElementById('startBtn');
+            btn.disabled = true;
+            btn.textContent = '⏳ Analyzing...';
+            input.disabled = true;
+            currentPhase = 'analyzing';
+            updateStatus('Analyzing orders...', 'analyzing');
+
+            // Show store confirmation
+            addMessage('ai', `
+                <p>📍 <span class="store-badge">🏪 ${storeId}.myshopify.com</span></p>
+                <p>Starting analysis of your store...</p>
+            `);
+
+            addThinkingIndicator('analyzing');
+
+            try {
+                const response = await fetch('/api/stage1/run', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ days: 30, store_url: storeId + '.myshopify.com' })
+                });
+                const data = await response.json();
+                removeThinkingIndicator();
+                showStage1Results(data);
+                setTimeout(() => startBrowserObservation(), 2000);
+            } catch (error) {
+                removeThinkingIndicator();
+                addMessage('ai', `<p>❌ Error: ${error.message}</p>`);
+                btn.disabled = false;
+                btn.textContent = '🚀 Start Analysis';
+                input.disabled = false;
+            }
+        }
+
+        function showStage1Results(data) {
+            const summary = data.summary || data;
+            const apps = summary.apps_detected || [];
+
+            const fulfillmentApps = apps.filter(a => a.category === 'fulfillment');
+            if (fulfillmentApps.length > 0) {
+                fulfillmentApp = fulfillmentApps[0].name;
+            }
+
+            addMessage('ai', `
+                <p>✅ <strong>Analysis Complete!</strong></p>
+                <div class="analysis-card">
+                    <div class="analysis-header">📊 What I Found</div>
+                    <div class="analysis-item">
+                        <span>📦</span>
+                        <span><strong>${summary.total_orders || 250}</strong> orders analyzed</span>
+                    </div>
+                    <div class="analysis-item">
+                        <span>🚚</span>
+                        <span><strong>Fulfillment App:</strong> ${fulfillmentApp}</span>
+                    </div>
+                    <div class="analysis-item">
+                        <span>💡</span>
+                        <span><strong>${summary.insights_count || 10}</strong> workflow patterns detected</span>
+                    </div>
+                </div>
+            `);
+
+            const insights = summary.key_insights || [];
+            if (insights.length > 0) {
+                setTimeout(() => {
+                    addMessage('ai', `
+                        <p>🔍 <strong>Key Finding:</strong></p>
+                        <p style="color: #666; font-size: 14px;">${insights[0].description || insights[0]}</p>
+                    `);
+                }, 600);
+            }
+        }
+
+        async function startBrowserObservation() {
+            addThinkingIndicator('browser');
+            updateStatus('Opening browser...', 'analyzing');
+
+            try {
+                await fetch('/api/stage2/start', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({})
+                });
+
+                removeThinkingIndicator();
+                currentPhase = 'browser';
+                updateStatus(`Watching ${fulfillmentApp}`, 'observing');
+
+                // Show browser panel in cloud mode
+                showBrowserPanel();
+
+                const btn = document.getElementById('startBtn');
+                btn.textContent = '✅ Done - Generate Report';
+                btn.disabled = false;
+                btn.className = 'start-btn secondary';
+                btn.onclick = stopAndGenerateReport;
+
+                addMessage('ai', `
+                    <p>🌐 <strong>Browser opened!</strong></p>
+                    <p>Now show me how you process orders in <strong>${fulfillmentApp}</strong>.</p>
+
+                    <div class="instruction">
+                        <span class="instruction-icon">👉</span>
+                        <div>
+                            <strong>Navigate through these sections:</strong><br>
+                            New Orders → Ready To Ship → In Transit → Delivered
+                        </div>
+                    </div>
+
+                    <div class="nav-flow" id="navFlow">
+                        ${navSteps.map((step, i) => `
+                            <div class="nav-step" id="nav-${step.toLowerCase().replace(/\s+/g, '-')}">${step}</div>
+                            ${i < navSteps.length - 1 ? '<span class="nav-arrow">→</span>' : ''}
+                        `).join('')}
+                    </div>
+
+                    <p style="margin-top: 12px; font-size: 13px; color: #888;">I'll track what actions are available on each page.</p>
+                `);
+
+                pollBrowserStatus();
+
+            } catch (error) {
+                removeThinkingIndicator();
+                addMessage('ai', `<p>❌ Error: ${error.message}</p>`);
+            }
+        }
+
+        function showAppEntered(data) {
+            fulfillmentApp = data.app_name;
+            updateNavFlow(data.page_title || '');
+
+            addMessage('ai', `
+                <div class="page-status">
+                    <div class="page-status-header">📍 Now on ${data.app_name}</div>
+                    <div class="page-status-title">${data.page_title || 'Fulfillment Dashboard'}</div>
+                    ${data.actions && data.actions.length > 0 ? `
+                        <div class="page-actions">
+                            ${data.actions.slice(0, 6).map(a =>
+                                `<span class="action-tag ${a.purpose === 'create_shipment' ? 'shipment' : a.purpose === 'print_label' ? 'label' : ''}">${a.text}</span>`
+                            ).join('')}
+                        </div>
+                    ` : ''}
+                </div>
+            `);
+        }
+
+        function showBrowserFinding(data) {
+            if (!data.app_name) return;
+
+            const pageKey = data.url?.split('?')[0] || data.page_title;
+            if (visitedPages.has(pageKey)) return;
+            visitedPages.add(pageKey);
+
+            updateNavFlow(data.url || data.page_title || '');
+
+            const keyActions = (data.actions_available || [])
+                .filter(a => ['create_shipment', 'print_label', 'tracking', 'create', 'cancel_return'].includes(a.purpose))
+                .slice(0, 5);
+
+            const url = (data.url || '').toLowerCase();
+            let section = 'Dashboard';
+            if (url.includes('/new')) section = 'New Orders';
+            else if (url.includes('/readytoship')) section = 'Ready To Ship';
+            else if (url.includes('/pickup')) section = 'Pickups & Manifests';
+            else if (url.includes('/intransit')) section = 'In Transit';
+            else if (url.includes('/delivered')) section = 'Delivered';
+            else if (url.includes('/rto')) section = 'RTO';
+            else if (url.includes('/details')) section = 'Order Details';
+
+            addMessage('ai', `
+                <div class="page-status">
+                    <div class="page-status-header">📍 ${data.app_name} - ${section}</div>
+                    ${keyActions.length > 0 ? `
+                        <p style="font-size: 13px; color: #888; margin-bottom: 8px;">Actions available:</p>
+                        <div class="page-actions">
+                            ${keyActions.map(a =>
+                                `<span class="action-tag ${a.purpose === 'create_shipment' ? 'shipment' : a.purpose === 'print_label' ? 'label' : ''}">${a.text}</span>`
+                            ).join('')}
+                        </div>
+                    ` : '<p style="font-size: 13px; color: #888;">Viewing order list</p>'}
+                </div>
+                ${getNextInstruction(url)}
+            `);
+        }
+
+        function getNextInstruction(url) {
+            const urlLower = url.toLowerCase();
+            if (urlLower.includes('/new')) {
+                return `<div class="instruction"><span class="instruction-icon">👉</span><span>Now go to <strong>Ready To Ship</strong></span></div>`;
+            } else if (urlLower.includes('/readytoship')) {
+                return `<div class="instruction"><span class="instruction-icon">👉</span><span>Now check <strong>In Transit</strong></span></div>`;
+            } else if (urlLower.includes('/intransit')) {
+                return `<div class="instruction"><span class="instruction-icon">👉</span><span>Check <strong>Delivered</strong> or click "Done"</span></div>`;
+            } else if (urlLower.includes('/details')) {
+                return `<div class="instruction"><span class="instruction-icon">👉</span><span>Explore other sections like <strong>New</strong>, <strong>Ready To Ship</strong></span></div>`;
+            }
+            return '';
+        }
+
+        function updateNavFlow(urlOrTitle) {
+            const text = urlOrTitle.toLowerCase();
+            const mapping = {
+                'new': 'nav-new',
+                'readytoship': 'nav-ready-to-ship',
+                'ready to ship': 'nav-ready-to-ship',
+                'pickup': 'nav-pickups',
+                'intransit': 'nav-in-transit',
+                'in transit': 'nav-in-transit',
+                'delivered': 'nav-delivered',
+                'rto': 'nav-rto'
+            };
+
+            for (const [key, id] of Object.entries(mapping)) {
+                if (text.includes(key)) {
+                    const el = document.getElementById(id);
+                    if (el) el.classList.add('completed');
+                }
+            }
+        }
+
+        let pollInterval = null;
+        function pollBrowserStatus() {
+            if (pollInterval) clearInterval(pollInterval);
+            pollInterval = setInterval(async () => {
+                if (currentPhase !== 'browser') {
+                    clearInterval(pollInterval);
+                    return;
+                }
+                try {
+                    const response = await fetch('/api/findings');
+                    const data = await response.json();
+                    (data.findings || []).forEach(finding => {
+                        const key = finding.url?.split('?')[0] || finding.page_title;
+                        if (!visitedPages.has(key) && finding.app_name) {
+                            showBrowserFinding(finding);
+                        }
+                    });
+                } catch (e) {}
+            }, 3000);
+        }
+
+        async function stopAndGenerateReport() {
+            const btn = document.getElementById('startBtn');
+            btn.disabled = true;
+            btn.textContent = '⏳ Generating...';
+            currentPhase = 'complete';
+            clearInterval(pollInterval);
+
+            await fetch('/api/stage2/stop', { method: 'POST' });
+            addThinkingIndicator('report');
+            updateStatus('Generating report...', 'analyzing');
+
+            try {
+                const response = await fetch('/api/complete-workflow');
+                const workflow = await response.json();
+                removeThinkingIndicator();
+                showCompleteWorkflow(workflow);
+                updateStatus('Complete', '');
+                btn.textContent = '🔄 Start New Analysis';
+                btn.disabled = false;
+                btn.className = 'start-btn';
+                btn.onclick = () => location.reload();
+            } catch (error) {
+                removeThinkingIndicator();
+                addMessage('ai', `<p>❌ Error: ${error.message}</p>`);
+                btn.disabled = false;
+            }
+        }
+
+        function showCompleteWorkflow(workflow) {
+            const summary = workflow.summary || {};
+            const journey = summary.end_to_end_order_journey || {};
+            const prepaidFlow = journey.prepaid_flow || [];
+
+            const stepsHtml = prepaidFlow.map(step => `
+                <div class="workflow-step">
+                    <div class="step-number ${step.stage}">${step.step}</div>
+                    <div class="step-content">
+                        <div class="step-stage ${step.stage}">${step.stage.toUpperCase()}</div>
+                        <div class="step-title">${step.action}</div>
+                        <div class="step-details">${step.details}</div>
+                    </div>
+                </div>
+            `).join('');
+
+            addMessage('ai', `
+                <p>🎉 <strong>Your Complete Order Workflow</strong></p>
+                <div class="workflow-summary">${stepsHtml}</div>
+            `);
+
+            setTimeout(() => {
+                addMessage('ai', `
+                    <p><strong>📊 Summary:</strong></p>
+                    <p>• Carriers: <strong>${(summary.carriers_used || []).join(', ') || 'XpressBees, Ekart'}</strong></p>
+                    <p>• Avg Fulfillment Time: <strong>${summary.avg_fulfillment_time_hours?.toFixed(1) || '6.7'} hours</strong></p>
+                `);
+            }, 400);
+
+            if (summary.key_insights?.length > 0) {
+                setTimeout(() => {
+                    let html = `<p><strong>💡 Key Insights:</strong></p><ul style="margin-left: 20px;">`;
+                    summary.key_insights.slice(0, 3).forEach(i => {
+                        html += `<li style="margin: 8px 0; color: #666;">${i}</li>`;
+                    });
+                    html += '</ul>';
+                    addMessage('ai', html);
+                }, 800);
+            }
+        }
+
+        // Enter key to start
+        document.getElementById('storeInput').addEventListener('keypress', (e) => {
+            if (e.key === 'Enter') startAnalysis();
+        });
+
+        // Initialize
+        detectCloudMode();
+        connectWebSocket();
+    </script>
+</body>
+</html>

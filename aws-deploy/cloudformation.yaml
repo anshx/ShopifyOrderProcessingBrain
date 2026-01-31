@@ -1,0 +1,541 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: 'Shopify Order Intelligence - Browser Streaming Agent'
+
+Parameters:
+  InstanceType:
+    Type: String
+    Default: t3.medium
+    AllowedValues:
+      - t3.small
+      - t3.medium
+      - t3.large
+      - t3.xlarge
+    Description: EC2 instance type
+
+  KeyPairName:
+    Type: AWS::EC2::KeyPair::KeyName
+    Description: Name of an existing EC2 KeyPair for SSH access
+
+  AllowedIP:
+    Type: String
+    Default: 0.0.0.0/0
+    Description: IP range allowed to access the browser (use your IP/32 for security)
+
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+    Description: VPC to deploy into
+
+  SubnetId:
+    Type: AWS::EC2::Subnet::Id
+    Description: Public subnet to deploy into
+
+Metadata:
+  AWS::CloudFormation::Interface:
+    ParameterGroups:
+      - Label:
+          default: "Instance Configuration"
+        Parameters:
+          - InstanceType
+          - KeyPairName
+      - Label:
+          default: "Network Configuration"
+        Parameters:
+          - VpcId
+          - SubnetId
+          - AllowedIP
+
+Resources:
+  # Security Group
+  BrowserAgentSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupName: !Sub '${AWS::StackName}-browser-agent-sg'
+      GroupDescription: Security group for Browser Streaming Agent
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        # SSH
+        - IpProtocol: tcp
+          FromPort: 22
+          ToPort: 22
+          CidrIp: !Ref AllowedIP
+          Description: SSH access
+        # noVNC - Browser streaming
+        - IpProtocol: tcp
+          FromPort: 6080
+          ToPort: 6080
+          CidrIp: !Ref AllowedIP
+          Description: noVNC browser streaming
+        # Agent API / WebSocket
+        - IpProtocol: tcp
+          FromPort: 8000
+          ToPort: 8000
+          CidrIp: !Ref AllowedIP
+          Description: Agent API and WebSocket
+        # HTTPS (for future ALB)
+        - IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          CidrIp: !Ref AllowedIP
+          Description: HTTPS
+      SecurityGroupEgress:
+        - IpProtocol: -1
+          CidrIp: 0.0.0.0/0
+          Description: All outbound traffic
+      Tags:
+        - Key: Name
+          Value: !Sub '${AWS::StackName}-browser-agent-sg'
+
+  # IAM Role for EC2
+  BrowserAgentRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub '${AWS::StackName}-browser-agent-role'
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ec2.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
+        - arn:aws:iam::aws:policy/CloudWatchAgentServerPolicy
+      Policies:
+        - PolicyName: BedrockAccess
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - bedrock:InvokeModel
+                  - bedrock:InvokeModelWithResponseStream
+                Resource: '*'
+
+  # Instance Profile
+  BrowserAgentInstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      InstanceProfileName: !Sub '${AWS::StackName}-browser-agent-profile'
+      Roles:
+        - !Ref BrowserAgentRole
+
+  # EC2 Instance
+  BrowserAgentInstance:
+    Type: AWS::EC2::Instance
+    Properties:
+      InstanceType: !Ref InstanceType
+      KeyName: !Ref KeyPairName
+      IamInstanceProfile: !Ref BrowserAgentInstanceProfile
+      ImageId: !FindInMap [RegionAMI, !Ref 'AWS::Region', AMI]
+      SubnetId: !Ref SubnetId
+      SecurityGroupIds:
+        - !Ref BrowserAgentSecurityGroup
+      BlockDeviceMappings:
+        - DeviceName: /dev/xvda
+          Ebs:
+            VolumeSize: 30
+            VolumeType: gp3
+            DeleteOnTermination: true
+      Tags:
+        - Key: Name
+          Value: !Sub '${AWS::StackName}-browser-agent'
+      UserData:
+        Fn::Base64: !Sub |
+          #!/bin/bash
+          set -ex
+
+          # Log everything
+          exec > >(tee /var/log/user-data.log) 2>&1
+
+          echo "=== Starting Browser Agent Setup ==="
+
+          # Update system
+          yum update -y
+
+          # Install Docker
+          yum install -y docker
+          systemctl start docker
+          systemctl enable docker
+          usermod -aG docker ec2-user
+
+          # Create application directory
+          mkdir -p /opt/browser-agent
+          cd /opt/browser-agent
+
+          # Create Dockerfile
+          cat > Dockerfile << 'DOCKERFILE'
+          FROM ubuntu:22.04
+
+          ENV DEBIAN_FRONTEND=noninteractive
+
+          # Install dependencies
+          RUN apt-get update && apt-get install -y \
+              python3 \
+              python3-pip \
+              wget \
+              gnupg \
+              xvfb \
+              x11vnc \
+              fluxbox \
+              novnc \
+              websockify \
+              supervisor \
+              curl \
+              netcat \
+              && rm -rf /var/lib/apt/lists/*
+
+          # Install Chrome
+          RUN wget -q -O - https://dl.google.com/linux/linux_signing_key.pub | apt-key add - \
+              && echo "deb [arch=amd64] http://dl.google.com/linux/chrome/deb/ stable main" >> /etc/apt/sources.list.d/google-chrome.list \
+              && apt-get update \
+              && apt-get install -y google-chrome-stable \
+              && rm -rf /var/lib/apt/lists/*
+
+          # Install Python dependencies
+          RUN pip3 install playwright websockets fastapi uvicorn httpx
+
+          # Install Playwright browsers
+          RUN playwright install chromium
+
+          WORKDIR /app
+
+          COPY browser_streaming_server.py /app/
+          COPY supervisord.conf /etc/supervisor/conf.d/
+
+          EXPOSE 6080 8000
+
+          ENV DISPLAY=:99
+
+          CMD ["/usr/bin/supervisord", "-c", "/etc/supervisor/conf.d/supervisord.conf"]
+          DOCKERFILE
+
+          # Create supervisord.conf
+          cat > supervisord.conf << 'SUPERVISOR'
+          [supervisord]
+          nodaemon=true
+          logfile=/var/log/supervisor/supervisord.log
+          pidfile=/var/run/supervisord.pid
+
+          [program:xvfb]
+          command=/usr/bin/Xvfb :99 -screen 0 1920x1080x24
+          autostart=true
+          autorestart=true
+          priority=100
+
+          [program:fluxbox]
+          command=/usr/bin/fluxbox
+          environment=DISPLAY=":99"
+          autostart=true
+          autorestart=true
+          priority=200
+
+          [program:x11vnc]
+          command=/usr/bin/x11vnc -display :99 -forever -shared -rfbport 5900 -nopw
+          autostart=true
+          autorestart=true
+          priority=300
+
+          [program:novnc]
+          command=/usr/bin/websockify --web=/usr/share/novnc/ 6080 localhost:5900
+          autostart=true
+          autorestart=true
+          priority=400
+
+          [program:chrome]
+          command=/usr/bin/google-chrome-stable --no-sandbox --disable-dev-shm-usage --disable-gpu --start-maximized --remote-debugging-port=9222 https://app.shiprocket.in
+          environment=DISPLAY=":99"
+          autostart=true
+          autorestart=true
+          priority=500
+          startsecs=10
+
+          [program:agent]
+          command=/usr/bin/python3 /app/browser_streaming_server.py
+          autostart=true
+          autorestart=true
+          priority=600
+          startsecs=15
+          SUPERVISOR
+
+          # Create Python agent
+          cat > browser_streaming_server.py << 'PYTHONAGENT'
+          """Browser Streaming Server with CDP Observation"""
+
+          import asyncio
+          import json
+          import logging
+          from datetime import datetime
+          from typing import Dict, List, Any, Optional
+          from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+          from fastapi.middleware.cors import CORSMiddleware
+          import uvicorn
+          import httpx
+
+          logging.basicConfig(level=logging.INFO)
+          logger = logging.getLogger(__name__)
+
+          app = FastAPI(title="Browser Observation Agent")
+
+          app.add_middleware(
+              CORSMiddleware,
+              allow_origins=["*"],
+              allow_credentials=True,
+              allow_methods=["*"],
+              allow_headers=["*"],
+          )
+
+          class ObservationState:
+              def __init__(self):
+                  self.connected_clients: List[WebSocket] = []
+                  self.findings: List[Dict] = []
+                  self.current_url: str = ""
+                  self.is_observing: bool = False
+                  self.ws_connection = None
+                  self.tracked_urls = set()
+
+          state = ObservationState()
+
+          FULFILLMENT_APPS = {
+              "shiprocket": {"name": "Shiprocket", "category": "fulfillment"},
+              "delhivery": {"name": "Delhivery", "category": "fulfillment"},
+              "unicommerce": {"name": "Unicommerce", "category": "fulfillment"},
+              "pickrr": {"name": "Pickrr", "category": "fulfillment"},
+          }
+
+          async def broadcast(message: Dict):
+              data = json.dumps(message)
+              disconnected = []
+              for client in state.connected_clients:
+                  try:
+                      await client.send_text(data)
+                  except:
+                      disconnected.append(client)
+              for client in disconnected:
+                  if client in state.connected_clients:
+                      state.connected_clients.remove(client)
+
+          def detect_app(url: str) -> Optional[Dict]:
+              url_lower = url.lower()
+              for keyword, info in FULFILLMENT_APPS.items():
+                  if keyword in url_lower:
+                      return info
+              return None
+
+          def categorize_button(text: str) -> str:
+              t = text.lower().strip()
+              if any(w in t for w in ["ship", "create shipment", "awb"]):
+                  return "create_shipment"
+              if any(w in t for w in ["label", "manifest", "print"]):
+                  return "print_label"
+              if any(w in t for w in ["track"]):
+                  return "tracking"
+              if any(w in t for w in ["cancel", "return"]):
+                  return "cancel_return"
+              if any(w in t for w in ["add", "create", "new"]):
+                  return "create"
+              return "action"
+
+          async def get_page_info_via_cdp():
+              """Get page info using Chrome DevTools Protocol"""
+              try:
+                  async with httpx.AsyncClient() as client:
+                      # Get list of pages
+                      resp = await client.get("http://localhost:9222/json", timeout=5)
+                      pages = resp.json()
+
+                      if not pages:
+                          return None, None, []
+
+                      page = pages[0]
+                      url = page.get("url", "")
+                      title = page.get("title", "")
+
+                      # For buttons, we'd need to use CDP properly
+                      # This is a simplified version
+                      buttons = []
+
+                      return url, title, buttons
+              except Exception as e:
+                  logger.error(f"CDP error: {e}")
+                  return None, None, []
+
+          async def observe_browser():
+              """Main observation loop using CDP"""
+              state.is_observing = True
+              logger.info("Starting browser observation via CDP...")
+
+              await asyncio.sleep(10)  # Wait for Chrome to start
+
+              while state.is_observing:
+                  try:
+                      url, title, buttons = await get_page_info_via_cdp()
+
+                      if url and url != state.current_url:
+                          state.current_url = url
+                          url_key = url.split('?')[0]
+
+                          app_info = detect_app(url)
+
+                          await broadcast({
+                              "type": "page_change",
+                              "data": {"url": url, "title": title, "is_fulfillment_app": app_info is not None}
+                          })
+
+                          if app_info and url_key not in state.tracked_urls:
+                              state.tracked_urls.add(url_key)
+
+                              finding = {
+                                  "type": "fulfillment_app",
+                                  "app_name": app_info["name"],
+                                  "category": app_info["category"],
+                                  "page_title": title,
+                                  "url": url,
+                                  "actions_available": buttons,
+                                  "timestamp": datetime.now().isoformat()
+                              }
+
+                              state.findings.append(finding)
+                              await broadcast({"type": "finding", "data": finding})
+                              logger.info(f"Found: {app_info['name']} - {title}")
+
+                  except Exception as e:
+                      logger.error(f"Observation error: {e}")
+
+                  await asyncio.sleep(2)
+
+          @app.on_event("startup")
+          async def startup():
+              asyncio.create_task(observe_browser())
+
+          @app.websocket("/ws")
+          async def websocket_endpoint(websocket: WebSocket):
+              await websocket.accept()
+              state.connected_clients.append(websocket)
+              logger.info(f"Client connected. Total: {len(state.connected_clients)}")
+
+              await websocket.send_text(json.dumps({
+                  "type": "init",
+                  "data": {
+                      "findings": state.findings,
+                      "current_url": state.current_url,
+                      "is_observing": state.is_observing
+                  }
+              }))
+
+              try:
+                  while True:
+                      await websocket.receive_text()
+              except WebSocketDisconnect:
+                  if websocket in state.connected_clients:
+                      state.connected_clients.remove(websocket)
+
+          @app.get("/health")
+          async def health():
+              return {"status": "healthy"}
+
+          @app.get("/api/status")
+          async def get_status():
+              return {
+                  "is_observing": state.is_observing,
+                  "current_url": state.current_url,
+                  "findings_count": len(state.findings)
+              }
+
+          @app.get("/api/findings")
+          async def get_findings():
+              return {"findings": state.findings}
+
+          if __name__ == "__main__":
+              uvicorn.run(app, host="0.0.0.0", port=8000)
+          PYTHONAGENT
+
+          # Build Docker image
+          echo "=== Building Docker image ==="
+          docker build -t browser-agent .
+
+          # Run container
+          echo "=== Starting container ==="
+          docker run -d \
+            --name browser-agent \
+            --restart always \
+            -p 6080:6080 \
+            -p 8000:8000 \
+            --shm-size=2g \
+            browser-agent
+
+          echo "=== Setup complete ==="
+          echo "noVNC URL: http://$(curl -s http://169.254.169.254/latest/meta-data/public-ipv4):6080/vnc.html"
+          echo "Agent API: http://$(curl -s http://169.254.169.254/latest/meta-data/public-ipv4):8000"
+
+  # Elastic IP for stable address
+  BrowserAgentEIP:
+    Type: AWS::EC2::EIP
+    Properties:
+      Domain: vpc
+      Tags:
+        - Key: Name
+          Value: !Sub '${AWS::StackName}-browser-agent-eip'
+
+  # Associate EIP with instance
+  BrowserAgentEIPAssociation:
+    Type: AWS::EC2::EIPAssociation
+    Properties:
+      InstanceId: !Ref BrowserAgentInstance
+      EIP: !Ref BrowserAgentEIP
+
+# AMI Mappings (Amazon Linux 2023)
+Mappings:
+  RegionAMI:
+    us-east-1:
+      AMI: ami-0c7217cdde317cfec
+    us-east-2:
+      AMI: ami-05fb0b8c1424f266b
+    us-west-1:
+      AMI: ami-0ce2cb35386fc22e9
+    us-west-2:
+      AMI: ami-008fe2fc65df48dac
+    eu-west-1:
+      AMI: ami-0905a3c97561e0b69
+    eu-west-2:
+      AMI: ami-0e5f882be1900e43b
+    eu-central-1:
+      AMI: ami-0faab6bdbac9486fb
+    ap-south-1:
+      AMI: ami-0f5ee92e2d63afc18
+    ap-southeast-1:
+      AMI: ami-078c1149d8ad719a7
+    ap-southeast-2:
+      AMI: ami-0df609f69029c9bdb
+    ap-northeast-1:
+      AMI: ami-0d52744d6551d851e
+
+Outputs:
+  InstanceId:
+    Description: EC2 Instance ID
+    Value: !Ref BrowserAgentInstance
+
+  PublicIP:
+    Description: Public IP address
+    Value: !Ref BrowserAgentEIP
+
+  BrowserStreamURL:
+    Description: URL to access the browser stream
+    Value: !Sub 'http://${BrowserAgentEIP}:6080/vnc.html?autoconnect=true&resize=scale'
+
+  AgentAPIURL:
+    Description: Agent API endpoint
+    Value: !Sub 'http://${BrowserAgentEIP}:8000'
+
+  AgentWebSocketURL:
+    Description: Agent WebSocket endpoint
+    Value: !Sub 'ws://${BrowserAgentEIP}:8000/ws'
+
+  SSHCommand:
+    Description: SSH command to connect
+    Value: !Sub 'ssh -i ${KeyPairName}.pem ec2-user@${BrowserAgentEIP}'
+
+  UIConfiguration:
+    Description: Add these values to your UI
+    Value: !Sub |
+      const NOVNC_URL = 'http://${BrowserAgentEIP}:6080/vnc.html?autoconnect=true&resize=scale';
+      const AGENT_WS_URL = 'ws://${BrowserAgentEIP}:8000/ws';

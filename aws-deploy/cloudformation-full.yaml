@@ -1,0 +1,470 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: 'Shopify Order Intelligence - Full Agent with Browser Streaming'
+
+Parameters:
+  InstanceType:
+    Type: String
+    Default: t3.medium
+    AllowedValues:
+      - t3.small
+      - t3.medium
+      - t3.large
+      - t3.xlarge
+    Description: EC2 instance type (t3.medium recommended for browser + AI)
+
+  KeyPairName:
+    Type: AWS::EC2::KeyPair::KeyName
+    Description: Name of an existing EC2 KeyPair for SSH access
+
+  AllowedIP:
+    Type: String
+    Default: 0.0.0.0/0
+    Description: IP range allowed to access (use your IP/32 for security)
+
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+    Description: VPC to deploy into
+
+  SubnetId:
+    Type: AWS::EC2::Subnet::Id
+    Description: Public subnet to deploy into
+
+  S3Bucket:
+    Type: String
+    Description: S3 bucket containing the application package
+
+  StackNameParam:
+    Type: String
+    Description: Stack name for SSM parameter paths
+
+Metadata:
+  AWS::CloudFormation::Interface:
+    ParameterGroups:
+      - Label:
+          default: "Instance Configuration"
+        Parameters:
+          - InstanceType
+          - KeyPairName
+      - Label:
+          default: "Network Configuration"
+        Parameters:
+          - VpcId
+          - SubnetId
+          - AllowedIP
+      - Label:
+          default: "Application Configuration"
+        Parameters:
+          - S3Bucket
+          - StackNameParam
+
+Resources:
+  # Security Group
+  AgentSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupName: !Sub '${AWS::StackName}-agent-sg'
+      GroupDescription: Security group for Shopify Intel Agent
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        # SSH
+        - IpProtocol: tcp
+          FromPort: 22
+          ToPort: 22
+          CidrIp: !Ref AllowedIP
+          Description: SSH access
+        # noVNC - Browser streaming
+        - IpProtocol: tcp
+          FromPort: 6080
+          ToPort: 6080
+          CidrIp: !Ref AllowedIP
+          Description: noVNC browser streaming
+        # FastAPI Server (Web UI + API + WebSocket)
+        - IpProtocol: tcp
+          FromPort: 8000
+          ToPort: 8000
+          CidrIp: !Ref AllowedIP
+          Description: Web UI and API
+        # HTTPS (for future ALB)
+        - IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          CidrIp: !Ref AllowedIP
+          Description: HTTPS
+      SecurityGroupEgress:
+        - IpProtocol: -1
+          CidrIp: 0.0.0.0/0
+          Description: All outbound traffic
+      Tags:
+        - Key: Name
+          Value: !Sub '${AWS::StackName}-agent-sg'
+
+  # IAM Role for EC2
+  AgentRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub '${AWS::StackName}-agent-role'
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ec2.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
+        - arn:aws:iam::aws:policy/CloudWatchAgentServerPolicy
+      Policies:
+        - PolicyName: S3Access
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:ListBucket
+                Resource:
+                  - !Sub 'arn:aws:s3:::${S3Bucket}'
+                  - !Sub 'arn:aws:s3:::${S3Bucket}/*'
+        - PolicyName: SSMParameterAccess
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - ssm:GetParameter
+                  - ssm:GetParameters
+                  - ssm:GetParametersByPath
+                Resource:
+                  - !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${StackNameParam}/*'
+        - PolicyName: BedrockAccess
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - bedrock:InvokeModel
+                  - bedrock:InvokeModelWithResponseStream
+                Resource: '*'
+
+  # Instance Profile
+  AgentInstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      InstanceProfileName: !Sub '${AWS::StackName}-agent-profile'
+      Roles:
+        - !Ref AgentRole
+
+  # EC2 Instance
+  AgentInstance:
+    Type: AWS::EC2::Instance
+    Properties:
+      InstanceType: !Ref InstanceType
+      KeyName: !Ref KeyPairName
+      IamInstanceProfile: !Ref AgentInstanceProfile
+      ImageId: !FindInMap [RegionAMI, !Ref 'AWS::Region', AMI]
+      SubnetId: !Ref SubnetId
+      SecurityGroupIds:
+        - !Ref AgentSecurityGroup
+      BlockDeviceMappings:
+        - DeviceName: /dev/xvda
+          Ebs:
+            VolumeSize: 50
+            VolumeType: gp3
+            DeleteOnTermination: true
+      Tags:
+        - Key: Name
+          Value: !Sub '${AWS::StackName}-agent'
+      UserData:
+        Fn::Base64: !Sub |
+          #!/bin/bash
+          set -ex
+
+          # Log everything
+          exec > >(tee /var/log/user-data.log) 2>&1
+
+          echo "=== Starting Full Agent Setup ==="
+
+          # Update system
+          yum update -y
+
+          # Install Docker
+          yum install -y docker
+          systemctl start docker
+          systemctl enable docker
+          usermod -aG docker ec2-user
+
+          # Install AWS CLI v2 (for SSM)
+          curl "https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip" -o "awscliv2.zip"
+          yum install -y unzip
+          unzip -q awscliv2.zip
+          ./aws/install --update
+
+          # Create application directory
+          mkdir -p /opt/shopify-intel
+          cd /opt/shopify-intel
+
+          # Download application package from S3
+          echo "=== Downloading application from S3 ==="
+          aws s3 cp s3://${S3Bucket}/app-package.tar.gz /opt/shopify-intel/
+          tar -xzf app-package.tar.gz
+          rm app-package.tar.gz
+
+          # Get API keys from SSM Parameter Store
+          echo "=== Fetching API keys from SSM ==="
+          ANTHROPIC_API_KEY=$(aws ssm get-parameter --name "/${StackNameParam}/anthropic-api-key" --with-decryption --query 'Parameter.Value' --output text)
+          SHOPIFY_STORE_URL=$(aws ssm get-parameter --name "/${StackNameParam}/shopify-store-url" --query 'Parameter.Value' --output text)
+          SHOPIFY_ACCESS_TOKEN=$(aws ssm get-parameter --name "/${StackNameParam}/shopify-access-token" --with-decryption --query 'Parameter.Value' --output text)
+
+          # Create .env file
+          cat > /opt/shopify-intel/.env << ENVFILE
+          ANTHROPIC_API_KEY=$ANTHROPIC_API_KEY
+          SHOPIFY_STORE_URL=$SHOPIFY_STORE_URL
+          SHOPIFY_ACCESS_TOKEN=$SHOPIFY_ACCESS_TOKEN
+          DATABASE_PATH=/app/storage/intel.db
+          ENVFILE
+
+          # Create Dockerfile for full agent
+          cat > /opt/shopify-intel/Dockerfile << 'DOCKERFILE'
+          FROM ubuntu:22.04
+
+          ENV DEBIAN_FRONTEND=noninteractive
+          ENV PYTHONUNBUFFERED=1
+
+          # Install system dependencies
+          RUN apt-get update && apt-get install -y \
+              python3 \
+              python3-pip \
+              python3-venv \
+              wget \
+              gnupg \
+              xvfb \
+              x11vnc \
+              fluxbox \
+              novnc \
+              websockify \
+              supervisor \
+              curl \
+              netcat \
+              git \
+              && rm -rf /var/lib/apt/lists/*
+
+          # Install Chrome
+          RUN wget -q -O - https://dl.google.com/linux/linux_signing_key.pub | apt-key add - \
+              && echo "deb [arch=amd64] http://dl.google.com/linux/chrome/deb/ stable main" >> /etc/apt/sources.list.d/google-chrome.list \
+              && apt-get update \
+              && apt-get install -y google-chrome-stable \
+              && rm -rf /var/lib/apt/lists/*
+
+          # Create app directory
+          WORKDIR /app
+
+          # Copy requirements first for caching
+          COPY requirements.txt /app/
+          RUN pip3 install --no-cache-dir -r requirements.txt || true
+
+          # Install core dependencies
+          RUN pip3 install --no-cache-dir \
+              fastapi \
+              uvicorn \
+              websockets \
+              httpx \
+              playwright \
+              anthropic \
+              pydantic \
+              python-dotenv \
+              jinja2 \
+              aiofiles \
+              python-multipart
+
+          # Install Playwright browsers
+          RUN playwright install chromium
+          RUN playwright install-deps
+
+          # Copy application code
+          COPY . /app/
+
+          # Create storage directory
+          RUN mkdir -p /app/storage
+
+          # Copy supervisord config
+          COPY supervisord.conf /etc/supervisor/conf.d/supervisord.conf
+
+          EXPOSE 6080 8000
+
+          ENV DISPLAY=:99
+
+          CMD ["/usr/bin/supervisord", "-c", "/etc/supervisor/conf.d/supervisord.conf"]
+          DOCKERFILE
+
+          # Create supervisord.conf
+          cat > /opt/shopify-intel/supervisord.conf << 'SUPERVISOR'
+          [supervisord]
+          nodaemon=true
+          logfile=/var/log/supervisor/supervisord.log
+          pidfile=/var/run/supervisord.pid
+          user=root
+
+          [program:xvfb]
+          command=/usr/bin/Xvfb :99 -screen 0 1920x1080x24
+          autostart=true
+          autorestart=true
+          priority=100
+          stdout_logfile=/var/log/xvfb.log
+          stderr_logfile=/var/log/xvfb.err
+
+          [program:fluxbox]
+          command=/usr/bin/fluxbox
+          environment=DISPLAY=":99"
+          autostart=true
+          autorestart=true
+          priority=200
+          stdout_logfile=/var/log/fluxbox.log
+          stderr_logfile=/var/log/fluxbox.err
+
+          [program:x11vnc]
+          command=/usr/bin/x11vnc -display :99 -forever -shared -rfbport 5900 -nopw
+          autostart=true
+          autorestart=true
+          priority=300
+          stdout_logfile=/var/log/x11vnc.log
+          stderr_logfile=/var/log/x11vnc.err
+
+          [program:novnc]
+          command=/usr/bin/websockify --web=/usr/share/novnc/ 6080 localhost:5900
+          autostart=true
+          autorestart=true
+          priority=400
+          stdout_logfile=/var/log/novnc.log
+          stderr_logfile=/var/log/novnc.err
+
+          [program:chrome]
+          command=/usr/bin/google-chrome-stable --no-sandbox --disable-dev-shm-usage --disable-gpu --start-maximized --remote-debugging-port=9222 https://app.shiprocket.in
+          environment=DISPLAY=":99"
+          autostart=true
+          autorestart=true
+          priority=500
+          startsecs=10
+          stdout_logfile=/var/log/chrome.log
+          stderr_logfile=/var/log/chrome.err
+
+          [program:fastapi]
+          command=/usr/bin/python3 -m uvicorn web_app.server:app --host 0.0.0.0 --port 8000
+          directory=/app
+          autostart=true
+          autorestart=true
+          priority=600
+          startsecs=5
+          environment=DISPLAY=":99",PYTHONPATH="/app"
+          stdout_logfile=/var/log/fastapi.log
+          stderr_logfile=/var/log/fastapi.err
+          SUPERVISOR
+
+          # Update requirements.txt if needed
+          cat > /opt/shopify-intel/requirements.txt << 'REQUIREMENTS'
+          fastapi>=0.100.0
+          uvicorn>=0.23.0
+          websockets>=11.0
+          httpx>=0.25.0
+          playwright>=1.40.0
+          anthropic>=0.40.0
+          pydantic>=2.0.0
+          python-dotenv>=1.0.0
+          jinja2>=3.1.0
+          aiofiles>=23.0.0
+          python-multipart>=0.0.6
+          REQUIREMENTS
+
+          # Build Docker image
+          echo "=== Building Docker image ==="
+          docker build -t shopify-intel .
+
+          # Run container
+          echo "=== Starting container ==="
+          docker run -d \
+            --name shopify-intel \
+            --restart always \
+            -p 6080:6080 \
+            -p 8000:8000 \
+            --shm-size=2g \
+            --env-file /opt/shopify-intel/.env \
+            -v /opt/shopify-intel/storage:/app/storage \
+            shopify-intel
+
+          # Get public IP
+          PUBLIC_IP=$(curl -s http://169.254.169.254/latest/meta-data/public-ipv4)
+
+          echo "=== Setup complete ==="
+          echo "Web UI: http://$PUBLIC_IP:8000"
+          echo "Browser Stream: http://$PUBLIC_IP:6080/vnc.html?autoconnect=true"
+          echo "WebSocket: ws://$PUBLIC_IP:8000/ws"
+
+  # Elastic IP for stable address
+  AgentEIP:
+    Type: AWS::EC2::EIP
+    Properties:
+      Domain: vpc
+      Tags:
+        - Key: Name
+          Value: !Sub '${AWS::StackName}-agent-eip'
+
+  # Associate EIP with instance
+  AgentEIPAssociation:
+    Type: AWS::EC2::EIPAssociation
+    Properties:
+      InstanceId: !Ref AgentInstance
+      EIP: !Ref AgentEIP
+
+# AMI Mappings (Amazon Linux 2023)
+Mappings:
+  RegionAMI:
+    us-east-1:
+      AMI: ami-0c7217cdde317cfec
+    us-east-2:
+      AMI: ami-05fb0b8c1424f266b
+    us-west-1:
+      AMI: ami-0ce2cb35386fc22e9
+    us-west-2:
+      AMI: ami-008fe2fc65df48dac
+    eu-west-1:
+      AMI: ami-0905a3c97561e0b69
+    eu-west-2:
+      AMI: ami-0e5f882be1900e43b
+    eu-central-1:
+      AMI: ami-0faab6bdbac9486fb
+    ap-south-1:
+      AMI: ami-0f5ee92e2d63afc18
+    ap-southeast-1:
+      AMI: ami-078c1149d8ad719a7
+    ap-southeast-2:
+      AMI: ami-0df609f69029c9bdb
+    ap-northeast-1:
+      AMI: ami-0d52744d6551d851e
+
+Outputs:
+  InstanceId:
+    Description: EC2 Instance ID
+    Value: !Ref AgentInstance
+
+  PublicIP:
+    Description: Public IP address
+    Value: !Ref AgentEIP
+
+  WebUIURL:
+    Description: Web UI URL (main interface)
+    Value: !Sub 'http://${AgentEIP}:8000'
+
+  BrowserStreamURL:
+    Description: URL to access the browser stream directly
+    Value: !Sub 'http://${AgentEIP}:6080/vnc.html?autoconnect=true&resize=scale'
+
+  WebSocketURL:
+    Description: WebSocket endpoint for real-time updates
+    Value: !Sub 'ws://${AgentEIP}:8000/ws'
+
+  SSHCommand:
+    Description: SSH command to connect
+    Value: !Sub 'ssh -i ${KeyPairName}.pem ec2-user@${AgentEIP}'
+
+  DockerLogsCommand:
+    Description: Command to view container logs
+    Value: 'docker logs -f shopify-intel'
